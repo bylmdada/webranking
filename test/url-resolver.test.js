@@ -93,6 +93,26 @@ test('URL normalization rejects foreign origins and credentials, strips fragment
   assert.deepEqual(extractLocs('<loc>https://example.com/?a=1&amp;b=&#50;</loc><loc><![CDATA[https://example.com/?a=1&b=2]]></loc>'), ['https://example.com/?a=1&b=2', 'https://example.com/?a=1&b=2']);
 });
 
+test('a failing child sitemap keeps its siblings; only a total failure falls back to curated pages', async () => {
+  const site = { baseUrl: 'https://example.com', sitemapUrl: 'https://example.com/sitemap.xml', pages: ['/manual', '/keep'] };
+  const index = '<sitemapindex><sitemap><loc>https://example.com/a.xml</loc></sitemap><sitemap><loc>https://example.com/b.xml</loc></sitemap></sitemapindex>';
+  const client = (healthy) => ({ async get(url) {
+    if (url.endsWith('/sitemap.xml')) return { data: index };
+    if (healthy.some((name) => url.endsWith(name))) return { data: '<urlset><url><loc>https://example.com/keep</loc></url></urlset>' };
+    throw Object.assign(new Error('boom'), { code: 'ECONNRESET' });
+  } });
+
+  const partial = await resolveSubmissionTargets(site, client(['/a.xml']));
+  assert.equal(partial.source, 'sitemap');
+  assert.deepEqual(partial.urls, ['https://example.com/keep', 'https://example.com/manual']);
+  assert.match(partial.warning, /b\.xml \(ECONNRESET\)/);
+
+  const total = await resolveSubmissionTargets(site, client([]));
+  assert.equal(total.source, 'pages');
+  assert.deepEqual(total.urls, ['https://example.com/manual', 'https://example.com/keep']);
+  assert.match(total.warning, /unavailable[\s\S]*a\.xml[\s\S]*b\.xml/);
+});
+
 test('nested sitemaps handle cycles without duplicate fetches and reject foreign fetches', async () => {
   const { fetchSitemapUrls } = require('../src/url-resolver');
   const seen = [];

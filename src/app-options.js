@@ -3,7 +3,11 @@ function parseBoolean(value) {
     return false;
   }
 
-  return ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase());
+  // Anything unrecognised must stop the run: reading a typo like "treu" as false would submit for real.
+  const normalized = value.trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(normalized)) return true;
+  if (['', '0', 'false', 'no', 'off'].includes(normalized)) return false;
+  throw new Error(`DRY_RUN="${value}" is not a boolean; use true/false, 1/0, yes/no or on/off`);
 }
 
 function resolveModules(argv, env) {
@@ -39,9 +43,11 @@ function resolveModules(argv, env) {
 }
 
 function getAppOptions(argv = process.argv.slice(2), env = process.env) {
+  const envDryRun = parseBoolean(env.DRY_RUN); // evaluated first so a typo is reported even with --dry-run
   return {
     modules: resolveModules(argv, env),
-    dryRun: argv.includes('--dry-run') || parseBoolean(env.DRY_RUN),
+    // `npm run x --dry-run` (no `--`) never reaches argv; npm only exposes it as npm_config_dry_run.
+    dryRun: argv.includes('--dry-run') || env.npm_config_dry_run === 'true' || envDryRun,
   };
 }
 

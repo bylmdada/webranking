@@ -10,6 +10,10 @@ on:
         description: 'Also submit indexing notifications (requires verified keys)'
         type: boolean
         default: false
+      indexnow_urls:
+        description: 'IndexNow: added/updated/deleted URLs, space separated (needs submit_indexing)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -31,11 +35,6 @@ jobs:
       - run: npm ci
       - run: npx playwright install chromium --with-deps
       - run: npm run audit
-      # Search Console refreshes once a day; the extra runs just re-render the same numbers.
-      - run: npm run gsc
-        continue-on-error: true
-        env:
-          GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -84,3 +83,4 @@ jobs:
         run: node index.js --indexnow-only
         env:
           INDEXNOW_API_KEY: ${{ secrets.INDEXNOW_API_KEY }}
+          INDEXNOW_URLS: ${{ inputs.indexnow_urls }}

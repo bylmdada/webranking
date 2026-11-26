@@ -49,17 +49,32 @@ function isBotChallenge(status, body) {
   return CHALLENGE_STATUSES.has(status) && CHALLENGE_MARKERS.test(String(body || ''));
 }
 
+// Rules that carry their own value ("max-image-preview: none") are not noindex.
+const VALUE_RULES = /\b(?:max-snippet|max-image-preview|max-video-preview|unavailable_after)\s*:[^,;]*/g;
+
+// X-Robots-Tag can scope rules to one crawler ("otherbot: noindex, nofollow"); the scope lasts until the
+// end of that header. Only unscoped and googlebot rules block Google web search.
+function blocksGoogle(value) {
+  let agent = '';
+  return String(value || '').toLowerCase().replace(VALUE_RULES, '').split(/[,;]/).some((part) => {
+    const scoped = part.match(/^\s*([a-z0-9_-]+)\s*:([\s\S]*)$/);
+    if (scoped) agent = scoped[1];
+    return (!agent || agent === 'googlebot') && /(?:^|\s)(?:noindex|none)(?:\s|$)/.test(scoped ? scoped[2] : part);
+  });
+}
+
 function pageIssues(record) {
-  const issues = [];
   if (record.error) return [`讀取失敗：${record.error}`];
   if (record.blocked) return [`HTTP ${record.status}：主機的機器人防護回傳驗證頁，本次無法檢查內容（非網站故障）`];
   if (record.status !== 200) return [`HTTP ${record.status}${record.location ? ` → ${record.location}` : ''}，確認此網址是否仍應追蹤`];
-  if (!record.html) return ['非 HTML 文件，未進行標題與摘要檢查'];
+  // HTTP rules also cover PDFs and other files, so this runs before the HTML-only checks.
+  const noindex = [record.robots, ...[].concat(record.xRobotsTag || [])].some(blocksGoogle);
+  const issues = noindex ? ['存在 noindex，若要曝光需確認並移除索引封鎖'] : [];
+  if (!record.html) return [...issues, '非 HTML 文件，未進行標題與摘要檢查'];
   if (!record.title) issues.push('缺少 title，補上頁面主題與服務地區');
   else if (displayColumns(record.title) > TITLE_MAX_COLUMNS) issues.push(`title 約 ${Math.ceil(displayColumns(record.title) / 2)} 全形字，搜尋結果約 ${TITLE_MAX_COLUMNS / 2} 字就截斷，把關鍵字與地區前置`);
   if (!record.description) issues.push('缺少 meta description，補上服務特色與明確行動提示');
   else if (displayColumns(record.description) > DESCRIPTION_MAX_COLUMNS) issues.push(`meta description 約 ${Math.ceil(displayColumns(record.description) / 2)} 全形字，摘要約 ${DESCRIPTION_MAX_COLUMNS / 2} 字就截斷，把賣點與行動提示寫在前段`);
-  if (/(?:^|[\s,:;])(noindex|none)(?:$|[\s,;])/i.test(`${record.robots}, ${record.xRobotsTag}`)) issues.push('存在 noindex，若要曝光需確認並移除索引封鎖');
   if (!record.canonical) issues.push('缺少 canonical，確認並指定主要網址');
   else {
     try {
@@ -132,7 +147,8 @@ async function runAudit(sites, { httpClient = axios, outputDir = 'reports' } = {
           const response = await httpClient.get(url, requestOptions);
           record.status = response.status;
           record.location = response.headers.location;
-          record.xRobotsTag = response.headers['x-robots-tag'] || '';
+          // headersDistinct keeps repeated headers apart, so one header's crawler scope cannot swallow the next.
+          record.xRobotsTag = response.request?.res?.headersDistinct?.['x-robots-tag'] || response.headers['x-robots-tag'] || '';
           record.html = /(?:text\/html|application\/xhtml\+xml)/i.test(response.headers['content-type'] || '');
           record.blocked = isBotChallenge(record.status, response.data);
           if (record.status === 200 && record.html) Object.assign(record, await readMetadata(page, String(response.data)));

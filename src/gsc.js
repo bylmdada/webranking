@@ -7,7 +7,10 @@ const { loadServiceAccount, log } = require('./utils');
 const DAY_MS = 86400000;
 const LAG_DAYS = 3; // Search Console data is still settling for the most recent days
 const WINDOW_DAYS = 28;
-const ROW_LIMIT = 25;
+// The API returns rows ordered by clicks and cannot order by impressions, so fetch up to its per-request
+// maximum and rank here. ponytail: one request; page with startRow if a site ever fills it.
+const FETCH_LIMIT = 25000;
+const DISPLAY_LIMIT = 25;
 const OPPORTUNITY_MIN_IMPRESSIONS = Number(process.env.GSC_MIN_IMPRESSIONS) || 10; // these sites see ~25 impressions per 28 days; raise it once volume grows
 
 const iso = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -27,11 +30,13 @@ function propertyUrl(site) {
   return site.gscProperty || `${new URL(site.baseUrl).origin}/`;
 }
 
+const byImpressions = (a, b) => b.impressions - a.impressions || b.clicks - a.clicks;
+
 // ponytail: rows below site-average CTR are the rewrite shortlist; no seasonality or intent weighting.
 function findOpportunities(rows, siteCtr) {
   return rows
     .filter((row) => row.impressions >= OPPORTUNITY_MIN_IMPRESSIONS && row.ctr < siteCtr)
-    .sort((a, b) => b.impressions - a.impressions)
+    .sort(byImpressions)
     .slice(0, 10);
 }
 
@@ -46,7 +51,8 @@ function renderReport(report) {
 
   const lines = ['# Search Console 成效報告', '', `產生時間：${report.generatedAt}`,
     `本期：${report.current.startDate} ~ ${report.current.endDate}（${report.days} 天）；對照期：${report.previous.startDate} ~ ${report.previous.endDate}`, '',
-    `數字為 Google 實際曝光與點擊。最近約 ${LAG_DAYS} 天的資料尚未定案，已排除在本期之外。`, ''];
+    `數字為 Google 實際曝光與點擊。最近約 ${LAG_DAYS} 天的資料尚未定案，已排除在本期之外。`,
+    `查詢與頁面各取 API 回傳的最多 ${FETCH_LIMIT} 列（API 依點擊排序，且不保證回傳全部資料），再依曝光重新排序，排行顯示前 ${DISPLAY_LIMIT} 列。`, ''];
 
   for (const site of report.sites) {
     lines.push(`## ${cell(site.name)}`, '', `資源：${cell(site.siteUrl)}`, '');
@@ -66,8 +72,11 @@ function renderReport(report) {
     if (site.pageOpportunities.length) {
       lines.push('### 優先改寫：同條件的頁面（改 title 與 meta description）', '', ...rowTable('網址', site.pageOpportunities));
     }
-    lines.push('### 曝光最高的查詢', '', ...rowTable('查詢', site.queries));
-    lines.push('### 曝光最高的頁面', '', ...rowTable('網址', site.pages));
+    if (Math.max(site.queries.length, site.pages.length) >= FETCH_LIMIT) {
+      lines.push(`注意：資料已達 ${FETCH_LIMIT} 列擷取上限，排行可能遺漏零點擊的查詢或頁面。`, '');
+    }
+    lines.push('### 曝光最高的查詢', '', ...rowTable('查詢', site.queries.slice(0, DISPLAY_LIMIT)));
+    lines.push('### 曝光最高的頁面', '', ...rowTable('網址', site.pages.slice(0, DISPLAY_LIMIT)));
   }
   return lines.join('\n');
 }
@@ -75,9 +84,9 @@ function renderReport(report) {
 async function fetchRows(client, siteUrl, range, dimensions) {
   const { data } = await client.searchanalytics.query({
     siteUrl,
-    requestBody: { ...range, dimensions, rowLimit: dimensions.length ? ROW_LIMIT : 1, type: 'web' },
+    requestBody: { ...range, dimensions, rowLimit: dimensions.length ? FETCH_LIMIT : 1, type: 'web' },
   });
-  return data.rows || [];
+  return (data.rows || []).sort(byImpressions);
 }
 
 async function runSearchConsole(sites, { client, outputDir = 'reports', now = Date.now() } = {}) {

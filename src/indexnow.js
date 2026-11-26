@@ -1,10 +1,36 @@
 const axios = require('axios');
 const { isDryRun } = require('./app-options');
-const { resolveDeclaredUrls, resolveSubmissionTargets } = require('./url-resolver');
+const { toAbsoluteUrl } = require('./url-resolver');
 const { log } = require('./utils');
 
-async function submitToIndexNow(sites, httpClient = axios) {
+// IndexNow is for added, updated or deleted URLs only (https://www.indexnow.org/faq), so the caller names
+// them. This never reads the sitemap: a deleted page is no longer in it.
+function groupBySite(sites, changed) {
+  const groups = new Map();
+  for (const value of String(changed || '').split(/\s+/).filter(Boolean)) {
+    const { origin } = new URL(value);
+    const site = sites.find((entry) => new URL(entry.baseUrl).origin === origin);
+    if (!site) throw new Error(`${origin} is not a tracked site`);
+    if (!groups.has(site)) groups.set(site, new Set());
+    groups.get(site).add(toAbsoluteUrl(site.baseUrl, value));
+  }
+  return groups;
+}
+
+async function submitToIndexNow(sites, httpClient = axios, changed = process.env.INDEXNOW_URLS) {
   const dryRun = isDryRun();
+  let groups;
+  try {
+    groups = groupBySite(sites, changed);
+  } catch (error) {
+    log('indexnow', `INDEXNOW_URLS needs absolute URLs on tracked sites, nothing submitted: ${error.message}`);
+    return 1;
+  }
+  if (!groups.size) {
+    log('indexnow', 'INDEXNOW_URLS is empty, nothing submitted; list the added, updated or deleted URLs');
+    return 0;
+  }
+
   const apiKey = process.env.INDEXNOW_API_KEY;
   if (!dryRun && !apiKey) {
     log('indexnow', 'INDEXNOW_API_KEY not set, skipping IndexNow');
@@ -19,22 +45,10 @@ async function submitToIndexNow(sites, httpClient = axios) {
 
   let failures = 0;
 
-  for (const site of sites) {
+  for (const [site, listed] of groups) {
+    const urls = [...listed];
     if (dryRun) {
-      const urls = resolveDeclaredUrls(site, 'pages');
-      if (urls.length === 0) {
-        log('indexnow', `${site.name}: dry-run no declared pages, skipping`);
-        continue;
-      }
-
-      log('indexnow', `${site.name}: dry-run would submit ${urls.length} URLs from pages`);
-      continue;
-    }
-
-    const { urls, source, warning } = await resolveSubmissionTargets(site, httpClient);
-    if (warning) log('indexnow', `${site.name}: ${warning}`);
-    if (urls.length === 0) {
-      log('indexnow', `${site.name}: no URLs resolved, skipping`);
+      log('indexnow', `${site.name}: dry-run would submit ${urls.length} URLs: ${urls.join(' ')}`);
       continue;
     }
 
@@ -58,7 +72,7 @@ async function submitToIndexNow(sites, httpClient = axios) {
           headers: { 'Content-Type': 'application/json' }, timeout: 15000,
         });
         if (![200, 202].includes(response.status)) throw new Error(`Unexpected IndexNow status ${response.status}`);
-        log('indexnow', `${site.name}: received ${urlList.length} URLs from ${source} (status ${response.status}${response.status === 202 ? ', key validation pending' : ''}); indexing is not guaranteed`);
+        log('indexnow', `${site.name}: received ${urlList.length} URLs (status ${response.status}${response.status === 202 ? ', key validation pending' : ''}); indexing is not guaranteed`);
       }
     } catch (error) {
       failures++;

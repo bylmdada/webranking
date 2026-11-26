@@ -38,7 +38,7 @@ jobs:
       - name: Run full dry-run flow
         run: npm run dry-run
         env:
-          RUN_MODULES: audit,visit,search,indexing,indexnow
+          RUN_MODULES: audit,gsc,inspect,visit,search,indexing,indexnow
 
       - name: Run env-driven dry-run check
         run: node index.js

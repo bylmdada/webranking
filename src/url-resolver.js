@@ -30,7 +30,7 @@ function extractLocs(xml) {
   }).filter(Boolean);
 }
 
-async function fetchSitemapUrls(sitemapUrl, httpClient = axios, visited = new Set()) {
+async function fetchSitemapUrls(sitemapUrl, httpClient = axios, visited = new Set(), failures = []) {
   if (!sitemapUrl || visited.has(sitemapUrl)) {
     return [];
   }
@@ -50,9 +50,19 @@ async function fetchSitemapUrls(sitemapUrl, httpClient = axios, visited = new Se
 
   if (xml.includes('<sitemapindex')) {
     const urls = [];
+    let succeeded = 0;
+    let firstError;
     for (const loc of locs) {
-      urls.push(...await fetchSitemapUrls(toAbsoluteUrl(sitemapUrl, loc), httpClient, visited));
+      try {
+        urls.push(...await fetchSitemapUrls(toAbsoluteUrl(sitemapUrl, loc), httpClient, visited, failures));
+        succeeded++;
+      } catch (error) {
+        firstError ||= error;
+        failures.push(`${loc} (${error.code || error.message})`);
+      }
     }
+    // One bad child must not discard its siblings; the index fails only when nothing could be read.
+    if (firstError && !succeeded) throw firstError;
     return dedupe(urls);
   }
 
@@ -81,27 +91,24 @@ function filterUrlsToSiteHost(urls, baseUrl) {
 
 async function resolveSubmissionTargets(site, httpClient = axios) {
   const declared = resolveDeclaredUrls(site, 'pages');
-  let warning;
+  const failedChildren = [];
+  const warnings = [];
+  let sitemapUrls = [];
   if (site.sitemapUrl) {
     try {
-      const sitemapUrls = await fetchSitemapUrls(site.sitemapUrl, httpClient);
-      const sameHostUrls = filterUrlsToSiteHost(sitemapUrls, site.baseUrl);
-      if (sameHostUrls.length > 0) {
-        return {
-          urls: dedupe([...sameHostUrls, ...declared]),
-          source: 'sitemap',
-        };
-      }
-      warning = 'Sitemap contains no usable site URLs';
+      const found = await fetchSitemapUrls(site.sitemapUrl, httpClient, new Set(), failedChildren);
+      sitemapUrls = filterUrlsToSiteHost(found, site.baseUrl);
+      if (!sitemapUrls.length) warnings.push('Sitemap contains no usable site URLs');
     } catch (error) {
-      warning = `Sitemap unavailable: ${error.code || error.message}`;
+      warnings.push(`Sitemap unavailable: ${error.code || error.message}`);
     }
+    if (failedChildren.length) warnings.push(`Child sitemaps failed: ${failedChildren.join(', ')}`);
   }
 
   return {
-    urls: declared,
-    source: 'pages',
-    warning,
+    urls: dedupe([...sitemapUrls, ...declared]),
+    source: sitemapUrls.length ? 'sitemap' : 'pages',
+    warning: warnings.join('; ') || undefined,
   };
 }
 

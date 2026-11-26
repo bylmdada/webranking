@@ -33,14 +33,19 @@ function renderReport(report) {
 
   for (const site of report.sites) {
     lines.push(`## ${cell(site.name)}`, '', `資源：${cell(site.siteUrl)}`, '');
-    if (site.error) { lines.push(`查詢失敗：${cell(site.error)}`, ''); continue; }
+    if (site.warning) lines.push(`注意：${cell(site.warning)}`, '');
+    if (site.error) lines.push(`查詢失敗：${cell(site.error)}（資源權限不足，已停止查詢此資源）`, '');
 
+    const failed = site.urls.filter((entry) => entry.verdict === 'ERROR').length;
+    const succeeded = site.urls.length - failed;
     const indexed = site.urls.filter((entry) => entry.verdict === 'PASS').length;
     const withRich = site.urls.filter((entry) => entry.richResultTypes?.length).length;
-    lines.push(`已收錄 ${indexed} / ${site.urls.length} 個網址；${withRich} 個頁面有 Google 辨識到的結構化資料。`, '',
+    lines.push(`本次查詢：成功 ${succeeded}、失敗 ${failed}、未查 ${site.totalUrls - site.urls.length}（共 ${site.totalUrls} 個網址，單次上限 ${MAX_URLS_PER_SITE}）。`, '',
+      `已收錄 ${indexed} / ${succeeded} 個網址；${withRich} 個頁面有 Google 辨識到的結構化資料。`, '',
       '| 網址 | 結果 | 收錄狀態 | 最後檢索 | 複合式搜尋結果 |', '| --- | --- | --- | --- | --- |');
     for (const entry of site.urls) {
-      lines.push(`| ${cell(entry.url)} | ${cell(entry.verdict)} | ${cell(entry.error || entry.coverageState)} | ${cell(entry.lastCrawlTime.slice(0, 10))} | ${cell(entry.richResultTypes?.join(', ') || '無')} |`);
+      const rich = entry.verdict === 'ERROR' ? '-' : entry.richResultTypes?.join(', ') || '無';
+      lines.push(`| ${cell(entry.url)} | ${cell(entry.verdict)} | ${cell(entry.error || entry.coverageState)} | ${cell(entry.lastCrawlTime.slice(0, 10))} | ${cell(rich)} |`);
     }
     lines.push('');
 
@@ -83,8 +88,8 @@ async function runIndexInspection(sites, { client, httpClient = axios, outputDir
 
   for (const site of sites) {
     const siteUrl = propertyUrl(site);
-    const entry = { name: site.name, siteUrl, urls: [] };
-    const { urls } = await resolveSubmissionTargets(site, httpClient);
+    const { urls, warning } = await resolveSubmissionTargets(site, httpClient);
+    const entry = { name: site.name, siteUrl, warning, totalUrls: urls.length, urls: [] };
 
     for (const url of urls.slice(0, MAX_URLS_PER_SITE)) {
       try {
@@ -92,10 +97,10 @@ async function runIndexInspection(sites, { client, httpClient = axios, outputDir
         entry.urls.push({ url, ...summarize(data.inspectionResult || {}) });
       } catch (error) {
         const message = error.errors?.[0]?.message || error.message;
-        // A property-level failure repeats for every URL; report it once and move on.
+        entry.urls.push({ url, verdict: 'ERROR', error: message, lastCrawlTime: '' });
+        // A property-level failure repeats for every URL; stop here and count it once below.
         if (error.code === 403) { entry.error = message; break; }
         failures++;
-        entry.urls.push({ url, verdict: 'ERROR', error: message, lastCrawlTime: '' });
       }
       await new Promise((resolve) => setTimeout(resolve, CALL_GAP_MS));
     }

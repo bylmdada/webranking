@@ -1,0 +1,39 @@
+name: Search Console Report
+
+# Separate from the audit so neither one's failure hides or skips the other.
+on:
+  schedule:
+    # 台灣時間 09:17 與 21:17。GitHub 排程常延遲或略過，排兩個時段讓當天更有機會至少有一份。
+    - cron: '17 1,13 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: google-ranking-gsc
+  cancel-in-progress: false
+
+jobs:
+  gsc:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run gsc
+        env:
+          GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
+      # 失敗的站點也寫在報告裡，直接顯示在 run 摘要。
+      - run: if [ -f reports/gsc.md ]; then cat reports/gsc.md >> "$GITHUB_STEP_SUMMARY"; fi
+        if: always()
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gsc-report
+          path: reports/
+          retention-days: 30
