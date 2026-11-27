@@ -32,6 +32,8 @@ function propertyUrl(site) {
 
 const byImpressions = (a, b) => b.impressions - a.impressions || b.clicks - a.clicks;
 
+const SECTIONS = { total: '本期總計', previousTotal: '對照期總計', pages: '頁面', queries: '查詢詞' };
+
 // ponytail: rows below site-average CTR are the rewrite shortlist; no seasonality or intent weighting.
 function findOpportunities(rows, siteCtr) {
   return rows
@@ -43,7 +45,6 @@ function findOpportunities(rows, siteCtr) {
 function renderReport(report) {
   const cell = (value) => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '&#124;').replace(/[\r\n]+/g, ' ');
   const pct = (value) => `${(value * 100).toFixed(2)}%`;
-  const delta = (current, previous, format) => (previous === undefined ? '-' : `${current - previous >= 0 ? '+' : ''}${format(current - previous)}`);
   const rowTable = (label, rows) => [
     `| ${label} | 點擊 | 曝光 | CTR | 平均排名 |`, '| --- | --- | --- | --- | --- |',
     ...rows.map((row) => `| ${cell(row.keys[0])} | ${row.clicks} | ${row.impressions} | ${pct(row.ctr)} | ${row.position.toFixed(1)} |`), '',
@@ -56,15 +57,27 @@ function renderReport(report) {
 
   for (const site of report.sites) {
     lines.push(`## ${cell(site.name)}`, '', `資源：${cell(site.siteUrl)}`, '');
-    if (site.error) { lines.push(`查詢失敗：${cell(site.error)}`, ''); continue; }
-    if (!site.total) { lines.push('本期沒有任何曝光資料。', ''); continue; }
+    const errors = site.errors || {};
+    const failed = Object.keys(errors);
+    if (failed.length === Object.keys(SECTIONS).length) {
+      lines.push(`查詢失敗：${cell([...new Set(Object.values(errors))].join('；'))}`, '');
+      continue;
+    }
+    if (failed.length) lines.push(`部分查詢失敗：${failed.map((key) => `${SECTIONS[key]}（${cell(errors[key])}）`).join('、')}。其餘區段照常列出。`, '');
 
-    const before = site.previousTotal;
+    const { total, previousTotal: before } = site;
+    if (!failed.length && !total && !before) { lines.push('兩期都沒有任何曝光資料。', ''); continue; }
+
+    const missing = (key) => (errors[key] ? '查詢失敗' : '無資料');
+    const compare = (label, field, format, formatChange = format) => {
+      const change = total && before ? total[field] - before[field] : undefined;
+      return `| ${label} | ${total ? format(total[field]) : missing('total')} | ${before ? format(before[field]) : missing('previousTotal')} | ${change === undefined ? '-' : `${change >= 0 ? '+' : ''}${formatChange(change)}`} |`;
+    };
     lines.push('| 指標 | 本期 | 對照期 | 變化 |', '| --- | --- | --- | --- |',
-      `| 點擊 | ${site.total.clicks} | ${before ? before.clicks : '-'} | ${delta(site.total.clicks, before?.clicks, (v) => String(v))} |`,
-      `| 曝光 | ${site.total.impressions} | ${before ? before.impressions : '-'} | ${delta(site.total.impressions, before?.impressions, (v) => String(v))} |`,
-      `| CTR | ${pct(site.total.ctr)} | ${before ? pct(before.ctr) : '-'} | ${delta(site.total.ctr, before?.ctr, (v) => `${(v * 100).toFixed(2)}pp`)} |`,
-      `| 平均排名 | ${site.total.position.toFixed(1)} | ${before ? before.position.toFixed(1) : '-'} | ${delta(site.total.position, before?.position, (v) => v.toFixed(1))} |`, '');
+      compare('點擊', 'clicks', String),
+      compare('曝光', 'impressions', String),
+      compare('CTR', 'ctr', pct, (value) => `${(value * 100).toFixed(2)}pp`),
+      compare('平均排名', 'position', (value) => value.toFixed(1)), '');
 
     if (site.queryOpportunities.length) {
       lines.push(`### 優先改寫：曝光 ≥ ${OPPORTUNITY_MIN_IMPRESSIONS} 但 CTR 低於全站平均（${pct(site.total.ctr)}）的查詢`, '', ...rowTable('查詢', site.queryOpportunities));
@@ -75,8 +88,14 @@ function renderReport(report) {
     if (Math.max(site.queries.length, site.pages.length) >= FETCH_LIMIT) {
       lines.push(`注意：資料已達 ${FETCH_LIMIT} 列擷取上限，排行可能遺漏零點擊的查詢或頁面。`, '');
     }
-    lines.push('### 曝光最高的查詢', '', ...rowTable('查詢', site.queries.slice(0, DISPLAY_LIMIT)));
-    lines.push('### 曝光最高的頁面', '', ...rowTable('網址', site.pages.slice(0, DISPLAY_LIMIT)));
+    lines.push('### 曝光最高的查詢', '');
+    if (errors.queries) lines.push(`查詢失敗：${cell(errors.queries)}`, '');
+    else {
+      const visible = site.queries.reduce((sum, row) => sum + row.impressions, 0);
+      lines.push(`可見查詢 ${site.queries.length} 列，這些列的曝光合計 ${visible} 次；全站曝光 ${total ? `${total.impressions} 次` : missing('total')}。Google 可能因隱私或資料限制省略查詢詞，不能從差額推算搜尋詞。`, '');
+      if (site.queries.length) lines.push(...rowTable('查詢', site.queries.slice(0, DISPLAY_LIMIT)));
+    }
+    lines.push('### 曝光最高的頁面', '', ...(errors.pages ? [`查詢失敗：${cell(errors.pages)}`, ''] : rowTable('網址', site.pages.slice(0, DISPLAY_LIMIT))));
   }
   return lines.join('\n');
 }
@@ -117,30 +136,34 @@ async function runSearchConsole(sites, { client, outputDir = 'reports', now = Da
   for (const site of sites) {
     const siteUrl = propertyUrl(site);
     const entry = { name: site.name, siteUrl, pages: [], queries: [], pageOpportunities: [], queryOpportunities: [] };
-    try {
-      const [total, previousTotal, pages, queries] = await Promise.all([
-        fetchRows(client, siteUrl, windows.current, []),
-        fetchRows(client, siteUrl, windows.previous, []),
-        fetchRows(client, siteUrl, windows.current, ['page']),
-        fetchRows(client, siteUrl, windows.current, ['query']),
-      ]);
-      entry.total = total[0];
-      entry.previousTotal = previousTotal[0];
-      entry.pages = pages;
-      entry.queries = queries;
-      if (entry.total) {
-        entry.pageOpportunities = findOpportunities(pages, entry.total.ctr);
-        entry.queryOpportunities = findOpportunities(queries, entry.total.ctr);
-      }
-      log('gsc', entry.total
-        ? `${site.name}: ${entry.total.clicks} clicks / ${entry.total.impressions} impressions, CTR ${(entry.total.ctr * 100).toFixed(2)}%`
-        : `${site.name}: no data for ${siteUrl}`);
-    } catch (error) {
+    const requests = [
+      ['total', windows.current, []],
+      ['previousTotal', windows.previous, []],
+      ['pages', windows.current, ['page']],
+      ['queries', windows.current, ['query']],
+    ];
+    // Settled one by one: a failed request must not throw away the sections that did come back.
+    const results = await Promise.allSettled(requests.map(([, range, dimensions]) => fetchRows(client, siteUrl, range, dimensions)));
+    const errors = {};
+    results.forEach(({ status, value, reason }, index) => {
+      const [key, , dimensions] = requests[index];
+      if (status === 'rejected') errors[key] = reason.errors?.[0]?.message || reason.message;
+      else entry[key] = dimensions.length ? value : value[0];
+    });
+
+    const failed = Object.keys(errors).length;
+    if (failed) {
       failures++;
-      entry.error = error.errors?.[0]?.message || error.message;
-      const hint = /permission|not have access/i.test(entry.error) ? '（確認服務帳戶已在 Search Console 加為此資源的使用者）' : '';
-      log('gsc', `${site.name}: ${entry.error}${hint}`);
+      entry.errors = errors;
+      const message = [...new Set(Object.values(errors))].join('; ');
+      const hint = /permission|not have access/i.test(message) ? '（確認服務帳戶已在 Search Console 加為此資源的使用者）' : '';
+      log('gsc', `${site.name}: ${failed}/${requests.length} queries failed: ${message}${hint}`);
     }
+    if (entry.total) {
+      entry.pageOpportunities = findOpportunities(entry.pages, entry.total.ctr);
+      entry.queryOpportunities = findOpportunities(entry.queries, entry.total.ctr);
+      log('gsc', `${site.name}: ${entry.total.clicks} clicks / ${entry.total.impressions} impressions, CTR ${(entry.total.ctr * 100).toFixed(2)}%`);
+    } else if (!failed) log('gsc', `${site.name}: no data for ${siteUrl}`);
     report.sites.push(entry);
   }
 

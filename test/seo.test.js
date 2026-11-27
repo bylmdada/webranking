@@ -311,3 +311,108 @@ test('bot-protection challenges are reported but do not fail the audit', async (
     await fs.rm(outputDir, { recursive: true, force: true });
   }
 });
+
+test('audit fetches each same-origin share image once and flags bytes that contradict the Content-Type', async () => {
+  const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'seo-audit-'));
+  const previous = process.env.DRY_RUN;
+  process.env.DRY_RUN = 'false';
+  const images = {
+    'https://example.com/good.png': [200, 'image/png', Buffer.from('89504e470d0a1a0a', 'hex')],
+    'https://example.com/jpeg.png': [200, 'image/png', Buffer.from('ffd8ffe000104a46', 'hex')],
+    'https://example.com/gone.png': [404, 'text/html', Buffer.from('gone')],
+    'https://example.com/soft.png': [200, 'text/html; charset=utf-8', Buffer.from('<!doctype html>')],
+  };
+  const shares = { '/a': '/good.png', '/b': 'jpeg.png', '/c': 'https://example.com/jpeg.png', '/d': '/gone.png', '/e': '/soft.png', '/f': 'https://cdn.test/x.png' };
+  const fetched = [];
+  const httpClient = { get: async (url) => {
+    if (url.endsWith('.png')) {
+      fetched.push(url);
+      const [status, type, data] = images[url];
+      return { status, headers: { 'content-type': type }, data };
+    }
+    const share = shares[new URL(url).pathname];
+    return { status: share ? 200 : 404, headers: { 'content-type': 'text/html' }, data: `<meta property="og:image" content="${share}">` };
+  } };
+  try {
+    assert.equal(await runAudit([{ name: 'fixture', baseUrl: 'https://example.com', pages: Object.keys(shares) }], { httpClient, outputDir }), 0);
+    const { pages } = JSON.parse(await fs.readFile(path.join(outputDir, 'seo-audit.json'), 'utf8')).sites[0];
+    const [good, jpeg, repeat, gone, soft, offOrigin] = pages.map((page) => page.issues.filter((issue) => issue.startsWith('og:image')));
+    assert.deepEqual(good, []);
+    assert.deepEqual(jpeg, ['og:image 檔案是 image/jpeg，Content-Type 卻是 image/png：https://example.com/jpeg.png']);
+    assert.deepEqual(repeat, jpeg);
+    assert.match(gone[0], /HTTP 404/);
+    assert.match(soft[0], /不是 PNG.*Content-Type text\/html/);
+    assert.deepEqual(offOrigin, []);
+    assert.deepEqual(fetched.sort(), Object.keys(images).sort());
+  } finally {
+    if (previous === undefined) delete process.env.DRY_RUN; else process.env.DRY_RUN = previous;
+    await fs.rm(outputDir, { recursive: true, force: true });
+  }
+});
+
+test('Search Console keeps successful sections, shows an earlier period on its own, and states how much query data is visible', async () => {
+  const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gsc-'));
+  const now = Date.parse('2026-11-27T00:00:00Z');
+  const windows = buildWindows(now);
+  const row = (key, impressions) => ({ keys: [key], clicks: 0, impressions, ctr: 0, position: 5 });
+  const run = async (answer) => {
+    const client = { searchanalytics: { query: async ({ requestBody }) => ({ data: { rows: answer(requestBody.dimensions[0], requestBody.startDate === windows.current.startDate) } }) } };
+    const failures = await runSearchConsole([{ name: 'fixture', baseUrl: 'https://example.com' }], { client, outputDir, now });
+    return [failures, await fs.readFile(path.join(outputDir, 'gsc.md'), 'utf8')];
+  };
+  try {
+    let [failures, markdown] = await run((dimension) => {
+      if (dimension === 'query') return [row('a', 2), row('b', 1), row('c', 1)];
+      return [row('/page', 58)];
+    });
+    assert.equal(failures, 0);
+    assert.match(markdown, /可見查詢 3 列，這些列的曝光合計 4 次；全站曝光 58 次/);
+
+    [failures, markdown] = await run((dimension) => {
+      if (dimension === 'query') throw new Error('Backend error');
+      return [row('/page', 100)];
+    });
+    assert.equal(failures, 1);
+    assert.match(markdown, /部分查詢失敗：查詢詞（Backend error）/);
+    assert.match(markdown, /\| 曝光 \| 100 \| 100 \| \+0 \|/);
+    assert.match(markdown, /### 曝光最高的查詢\n\n查詢失敗：Backend error/);
+    assert.match(markdown, /\| \/page \| 0 \| 100 \|/);
+
+    [failures, markdown] = await run((dimension, current) => (!dimension && !current ? [row('', 100)] : []));
+    assert.equal(failures, 0);
+    assert.match(markdown, /\| 曝光 \| 無資料 \| 100 \| - \|/);
+    assert.match(markdown, /可見查詢 0 列，這些列的曝光合計 0 次；全站曝光 無資料/);
+  } finally {
+    await fs.rm(outputDir, { recursive: true, force: true });
+  }
+});
+
+test('URL inspection tells rate limits apart from missing access and stops after one call either way', async () => {
+  const outputDir = await fs.mkdtemp(path.join(os.tmpdir(), 'inspect-'));
+  // Shapes the googleapis client produces for these response bodies.
+  const cases = [
+    [false, { code: 403, status: 403, errors: [{ reason: 'forbidden', message: 'You do not own this site' }] }],
+    [false, { status: 403 }],
+    [true, { code: 403, status: 403, errors: [{ reason: 'rateLimitExceeded', message: 'Quota exceeded' }] }],
+    [true, { code: 429, status: 429, response: { data: { error: { status: 'RESOURCE_EXHAUSTED' } } } }],
+  ];
+  try {
+    for (const [limited, shape] of cases) {
+      let calls = 0;
+      const client = { urlInspection: { index: { inspect: async () => { calls++; throw Object.assign(new Error('Request failed'), shape); } } } };
+      assert.equal(await runIndexInspection([{ name: 'fixture', baseUrl: 'https://example.com', pages: ['/a', '/b', '/c'] }], { client, outputDir }), 1);
+      const markdown = await fs.readFile(path.join(outputDir, 'index-coverage.md'), 'utf8');
+      assert.equal(calls, 1);
+      assert.match(markdown, /成功 0、失敗 1、未查 2/);
+      assert.equal(markdown.includes('限流'), limited, JSON.stringify(shape));
+      assert.equal(markdown.includes('權限不足'), !limited, JSON.stringify(shape));
+    }
+    // A timeout also says "exceeded" but is a single bad request: keep going.
+    let calls = 0;
+    const slow = { urlInspection: { index: { inspect: async () => { calls++; throw Object.assign(new Error('Timed out'), { code: 504, status: 504, response: { data: { error: { status: 'DEADLINE_EXCEEDED' } } } }); } } } };
+    assert.equal(await runIndexInspection([{ name: 'fixture', baseUrl: 'https://example.com', pages: ['/a', '/b'] }], { client: slow, outputDir }), 2);
+    assert.equal(calls, 2);
+  } finally {
+    await fs.rm(outputDir, { recursive: true, force: true });
+  }
+});

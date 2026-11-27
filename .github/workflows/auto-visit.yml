@@ -33,7 +33,8 @@ jobs:
           node-version: 22
           cache: 'npm'
       - run: npm ci
-      - run: npx playwright install chromium --with-deps
+      # 不加 --with-deps：runner 已內建 Chromium 需要的函式庫，加了只多裝字型，還會被 apt 來源故障拖垮。
+      - run: npx playwright install chromium
       - run: npm run audit
       - uses: actions/upload-artifact@v7
         if: always()

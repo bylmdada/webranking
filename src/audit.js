@@ -63,6 +63,23 @@ function blocksGoogle(value) {
   });
 }
 
+// ponytail: header bytes only, so a truncated or corrupt image still passes; decode it if that ever happens.
+const IMAGE_SIGNATURES = { 'image/png': /^\x89PNG\r\n\x1a\n/, 'image/jpeg': /^\xff\xd8\xff/, 'image/gif': /^GIF8[79]a/, 'image/webp': /^RIFF[\s\S]{4}WEBP/ };
+
+// Returns a finding for a share image that cannot be fetched or is not the format the server declares.
+async function checkImage(url, httpClient) {
+  try {
+    // 8 MB is the largest share image Facebook accepts.
+    const response = await httpClient.get(url, { ...requestOptions, responseType: 'arraybuffer', maxContentLength: 8 * 1024 * 1024 });
+    if (response.status !== 200) return `og:image 回應 HTTP ${response.status}：${url}`;
+    const declared = String(response.headers['content-type'] || '').split(';')[0].trim().toLowerCase() || '空白';
+    const head = Buffer.from(response.data).toString('latin1', 0, 12);
+    const actual = Object.keys(IMAGE_SIGNATURES).find((type) => IMAGE_SIGNATURES[type].test(head));
+    if (!actual) return `og:image 不是 PNG、JPEG、GIF 或 WebP（Content-Type ${declared}）：${url}`;
+    return actual === declared ? '' : `og:image 檔案是 ${actual}，Content-Type 卻是 ${declared}：${url}`;
+  } catch (error) { return `og:image 讀取失敗（${error.code || error.message}）：${url}`; }
+}
+
 function pageIssues(record) {
   if (record.error) return [`讀取失敗：${record.error}`];
   if (record.blocked) return [`HTTP ${record.status}：主機的機器人防護回傳驗證頁，本次無法檢查內容（非網站故障）`];
@@ -83,6 +100,7 @@ function pageIssues(record) {
   }
   if (!record.h1.some(Boolean)) issues.push('缺少可讀的 H1 主標題');
   if (!record.ogTitle || !record.ogDescription || !record.ogImage) issues.push('社群分享預覽不完整，補齊 og:title、og:description、og:image');
+  if (record.ogImageIssue) issues.push(record.ogImageIssue);
   if (record.invalidJsonLd) issues.push('JSON-LD 無法解析，需修正結構化資料語法');
   return issues;
 }
@@ -105,6 +123,7 @@ function renderReport(report) {
   const cell = (value) => String(value || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\|/g, '&#124;').replace(/[\r\n]+/g, ' ');
   const lines = ['# SEO 檢查報告', '', `時間：${report.generatedAt}`, '',
     '檢查伺服器回傳的 HTML；不執行網站腳本。此報告不代表 Google 已收錄，也不包含真實曝光、點擊或 CTR。',
+    '同來源的 og:image 會下載確認可讀取、檔案格式與 Content-Type 一致；其他來源的圖片未檢查。',
     '成效請以 Search Console 同期間的曝光、點擊、CTR 與平均排名比較；robots.txt 規則需另行確認。', ''];
   for (const site of report.sites) {
     lines.push(`## ${cell(site.name)}`, '', `網址來源：${site.source}；已檢查 ${site.pages.length} / ${site.totalUrls} 個網址。`, '',
@@ -128,6 +147,7 @@ async function runAudit(sites, { httpClient = axios, outputDir = 'reports' } = {
   const report = { generatedAt: new Date().toISOString(), sites: [] };
   const browser = await chromium.launch({ headless: true });
   let failures = 0;
+  const images = new Map(); // one request per distinct share image
   try {
     const context = await browser.newContext();
     await context.route('**/*', (route) => route.abort());
@@ -153,6 +173,15 @@ async function runAudit(sites, { httpClient = axios, outputDir = 'reports' } = {
           record.blocked = isBotChallenge(record.status, response.data);
           if (record.status === 200 && record.html) Object.assign(record, await readMetadata(page, String(response.data)));
         } catch (error) { record.error = error.code || error.message; }
+        if (record.ogImage) {
+          let image;
+          // Same origin only, like every other fetch here.
+          try { image = toAbsoluteUrl(url, record.ogImage); } catch { /* off-origin or malformed: not fetched */ }
+          if (image) {
+            if (!images.has(image)) images.set(image, await checkImage(image, httpClient));
+            record.ogImageIssue = images.get(image);
+          }
+        }
         record.issues = pageIssues(record);
         if (record.error || (record.status >= 400 && !record.blocked)) failures++;
         entry.pages.push(record);

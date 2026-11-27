@@ -25,7 +25,13 @@ jobs:
           node-version: 22
           cache: 'npm'
       - run: npm ci
-      - run: npm run gsc
+      # CLI 缺 key 時只會略過並回傳 0；這個排程要本次兩份報告都產出才算成功。
+      - run: |
+          : "${GOOGLE_SERVICE_ACCOUNT_KEY:?缺少 GOOGLE_SERVICE_ACCOUNT_KEY secret}"
+          npm run gsc
+          for file in reports/gsc.md reports/gsc.json; do
+            [ -s "$file" ] || { echo "::error::本次沒有產生 $file"; exit 1; }
+          done
         env:
           GOOGLE_SERVICE_ACCOUNT_KEY: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_KEY }}
       # 失敗的站點也寫在報告裡，直接顯示在 run 摘要。

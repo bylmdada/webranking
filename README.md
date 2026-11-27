@@ -16,7 +16,7 @@ npm run audit
 
 報告位於 `reports/seo-audit.md` 與 `reports/seo-audit.json`，每次執行覆寫。檢查包含 HTTP 狀態、標題、摘要、重複標題／摘要、canonical、meta／HTTP noindex、H1、社群分享預覽與 JSON-LD 語法。
 
-只解析伺服器回傳的 HTML，不執行目標網站 JavaScript，不載入追蹤碼或圖片；因此不代表完整的 Google rendering 結果。robots.txt 回應保存在 JSON，規則需另行確認；JSON-LD 語法正確也不代表符合 rich result 資格。
+只解析伺服器回傳的 HTML，不執行目標網站 JavaScript，不載入追蹤碼或頁面資源；因此不代表完整的 Google rendering 結果。唯一例外是同來源的 `og:image`：每張相異圖片下載一次，檢查可讀取且檔案格式（PNG、JPEG、GIF、WebP）與 Content-Type 一致，問題列入報告但不讓執行失敗。robots.txt 回應保存在 JSON，規則需另行確認；JSON-LD 語法正確也不代表符合 rich result 資格。
 
 ## 自行新增網址
 
@@ -42,7 +42,9 @@ npm run inspect   # 逐頁收錄狀態與複合式搜尋結果 → reports/index
 兩者都需要 `GOOGLE_SERVICE_ACCOUNT_KEY`，並在每個 Search Console 資源把該服務帳戶加為使用者；沒有 key 會跳過。
 
 - `gsc`：Search Analytics API 只能依點擊排序，因此查詢與頁面各取最多 25,000 列，再依曝光重新排序。完整列保存在 `reports/gsc.json`。
-- `inspect`：每站每次最多查 50 個網址，報告列出成功、失敗與未查數量。
+  - 每站查四項（兩期總計、頁面、查詢詞）；部分失敗時仍列出成功的區段並標明原因，執行結果視為失敗。
+  - Google 可能省略部分查詢詞，因此查詢詞表上方註明可見列數、這些列的曝光合計與全站曝光。
+- `inspect`：每站每次最多查 50 個網址，報告列出成功、失敗與未查數量。遇到權限不足或限流／配額用盡就停查該資源，並分別標明原因。
 
 ## 模組與環境變數
 
@@ -83,7 +85,7 @@ dry-run 不查 sitemap、key 檔或 API 權限；IndexNow 只列出 `INDEXNOW_UR
 ## GitHub Actions
 
 - `auto-visit.yml`：SEO audit，台灣時間每天排定 8 個時段（GitHub 可能延遲或略過），報告上傳為 `seo-audit` artifact，保留 30 天。讀取錯誤／HTTP 4xx、5xx 會使 job 失敗；SEO 建議寫入報告。
-- `gsc.yml`：台灣時間 09:17、21:17 查詢 Search Console 成效，與 audit 互不影響。報告顯示在 run 摘要並上傳為 `gsc-report` artifact（30 天）；任一站查詢失敗會使該 run 失敗。
+- `gsc.yml`：台灣時間 09:17、21:17 查詢 Search Console 成效，與 audit 互不影響。報告顯示在 run 摘要並上傳為 `gsc-report` artifact（30 天）；任一查詢失敗、缺少 `GOOGLE_SERVICE_ACCOUNT_KEY` 或沒有產出 `gsc.md`／`gsc.json` 都會使該 run 失敗。
 - `auto-visit.yml` 手動觸發預設只執行 audit；勾選 `submit_indexing` 才額外執行 IndexNow（只送 `indexnow_urls` 欄位列出的網址）與 Indexing API，使用 `INDEXNOW_API_KEY`、`GOOGLE_SERVICE_ACCOUNT_KEY` Secrets；缺少 key 會跳過。
 - `dry-run.yml`：PR、main push 及手動觸發時跑測試與全部 7 個模組的 dry-run。
 - `inspect` 沒有排程，需要時在本機執行。
