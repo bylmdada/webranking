@@ -2,7 +2,7 @@
 
 管理希望增加自然曝光與點擊的網址，從 sitemap 與手動清單檢查頁面 SEO，輸出可追蹤的問題報告。預設只執行 `audit`，不產生模擬搜尋點擊。
 
-目前追蹤：長福協會 `https://www.changfu.me`、皇廚 `https://kingkitchen.changfu.me`（以 `npm run sites -- list` 為準）。好揪、好好兩間民宿因主機驗證頁擋下自動請求、且沒有可存取的 Search Console 資源而暫停追蹤；解決後可用下方指令加回。
+目前追蹤：長福協會 `https://www.yltcsw.com`（原 `www.changfu.me`，已 301 轉址至此）、皇廚 `https://kingkitchen.changfu.me`（以 `npm run sites -- list` 為準）。好揪、好好兩間民宿因主機驗證頁擋下自動請求、且沒有可存取的 Search Console 資源而暫停追蹤；解決後可用下方指令加回。
 
 ## 安裝與執行
 
@@ -63,7 +63,7 @@ CLI 的 `--audit-only`、`--indexnow-only` 等單模組選項優先於 `RUN_MODU
 ```bash
 npm run dry-run
 RUN_MODULES=audit,gsc,inspect,visit,search,indexing,indexnow npm run dry-run
-INDEXNOW_URLS="https://www.changfu.me/news.html" npm run indexnow -- --dry-run
+INDEXNOW_URLS="https://www.yltcsw.com/news.html" npm run indexnow -- --dry-run
 ```
 
 原有 `visit` 與 `search` 保留手動相容入口，預設與自動排程不執行。Google 將自動查詢列入 [machine-generated traffic 政策](https://developers.google.com/search/docs/essentials/spam-policies#machine-generated-traffic)，不應把模擬點擊當成自然流量成效。
@@ -75,7 +75,7 @@ INDEXNOW_URLS="https://www.changfu.me/news.html" npm run indexnow -- --dry-run
 IndexNow：在每站根目錄放置 `{INDEXNOW_API_KEY}.txt`，內容為相同 key。[IndexNow 只應通知有異動的網址](https://www.indexnow.org/faq)，因此頁面新增、修改或刪除後，用 `INDEXNOW_URLS` 明確列出（完整網址、空白分隔，已刪除的頁面也可列入）：
 
 ```bash
-INDEXNOW_URLS="https://www.changfu.me/news.html https://kingkitchen.changfu.me/projects" npm run indexnow
+INDEXNOW_URLS="https://www.yltcsw.com/news.html https://kingkitchen.changfu.me/projects" npm run indexnow
 ```
 
 沒有指定網址就不提交；清單含無效或非追蹤網站的網址時整批不送。程式先讀取並比對驗證檔，再依每批 10,000 個 URL 提交通知；HTTP 202 表示 key 驗證待完成，HTTP 200 也僅代表已接收，均不保證收錄。參考 [IndexNow 官方文件](https://www.indexnow.org/documentation)。

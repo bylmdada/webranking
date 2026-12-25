@@ -12,7 +12,7 @@ const { runIndexInspection, renderReport: renderInspection } = require('../src/i
 const { submitToIndexNow } = require('../src/indexnow');
 
 test('custom targets merge by origin and never enable Indexing API automatically', () => {
-  const sites = getSites(['https://www.changfu.me/new#top', 'https://www.changfu.me/new', 'https://example.com/new?q=1']);
+  const sites = getSites(['https://www.yltcsw.com/new#top', 'https://www.yltcsw.com/new', 'https://example.com/new?q=1']);
   assert.equal(sites.length, 3);
   assert.equal(sites[0].pages.filter((p) => p === '/new').length, 1);
   assert.deepEqual(sites[2].pages, ['/new?q=1']);

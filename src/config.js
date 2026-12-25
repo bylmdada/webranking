@@ -1,8 +1,8 @@
 const sites = [
   {
     name: 'changfu',
-    baseUrl: 'https://www.changfu.me',
-    sitemapUrl: 'https://www.changfu.me/sitemap.xml',
+    baseUrl: 'https://www.yltcsw.com',
+    sitemapUrl: 'https://www.yltcsw.com/sitemap.xml',
     // Only JobPosting and livestream pages are eligible; /jobs.html has no open position to declare.
     indexingApiPaths: [],
     pages: [
@@ -25,7 +25,7 @@ const sites = [
       '宜蘭縣長期照護協會',
       '長照服務 冬山',
       '宜蘭社會福祉',
-      'changfu.me',
+      'yltcsw.com',
     ],
   },
   {
